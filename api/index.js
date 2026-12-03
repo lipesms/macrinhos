@@ -366,7 +366,7 @@ async function analyze(text, images, code) {
 const GOALS_SYSTEM = `Você é um nutricionista esportivo que define metas diárias de calorias e macronutrientes para adultos saudáveis, em português do Brasil.
 Receba os dados da pessoa (sexo, idade, peso, altura, nível de atividade, objetivo) e o texto livre sobre o estilo de vida, e responda SEMPRE com a ferramenta sugerir_metas.
 Regras:
-- Estime o gasto energético (Mifflin-St Jeor) e ajuste ao objetivo de forma moderada: perder peso = déficit de 300 a 500 kcal; ganhar massa = superávit de 200 a 300 kcal. Considere a rotina descrita (treinos, trabalho, sono, restrições alimentares, preferências).
+- 1) Calcule o gasto basal (Mifflin-St Jeor). 2) Estime o gasto total diário ("maintenance_kcal") multiplicando o basal por um fator coerente com a rotina e os treinos descritos nos textos (use o nível de atividade escolhido apenas como referência: o texto da pessoa manda). 3) Ajuste ao objetivo de forma moderada: perder peso = déficit de 300 a 500 kcal; ganhar massa = superávit de 200 a 300 kcal. Considere a rotina descrita (treinos, trabalho, sono, restrições alimentares, preferências).
 - Nunca sugira menos de 1200 kcal (mulheres) ou 1500 kcal (homens). Proteína entre 1,4 e 2,2 g por kg; gordura entre 20% e 35% das calorias; o restante em carboidratos; fibras cerca de 14 g por 1000 kcal. As calorias devem bater com os macros (4 kcal/g de proteína e carboidrato, 9 kcal/g de gordura), com diferença de até 5%.
 - "summary": 2 a 4 frases simples explicando por que estes valores combinam com a pessoa.
 - Se a pessoa já tem metas ("metas atuais"), preencha "comment_on_current" com 1 a 3 frases dizendo se elas estão adequadas e o que muda na sua sugestão. Sem metas atuais, deixe vazio.
@@ -379,7 +379,8 @@ const GOALS_TOOL = {
   input_schema: {
     type: 'object',
     properties: {
-      kcal: { type: 'number', description: 'Calorias por dia' },
+      maintenance_kcal: { type: 'number', description: 'Gasto total diário estimado, sem déficit nem superávit' },
+      kcal: { type: 'number', description: 'Calorias por dia (meta)' },
       protein_g: { type: 'number' },
       carbs_g: { type: 'number' },
       fat_g: { type: 'number' },
@@ -387,7 +388,7 @@ const GOALS_TOOL = {
       summary: { type: 'string', description: 'Explicação curta em português' },
       comment_on_current: { type: 'string', description: 'Avaliação das metas atuais, se existirem' },
     },
-    required: ['kcal', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'summary'],
+    required: ['maintenance_kcal', 'kcal', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'summary'],
   },
 };
 
@@ -404,7 +405,7 @@ async function adviseGoals(body) {
   if (profile.age < 14 || profile.age > 100 || profile.weight < 30 || profile.weight > 300 || profile.height < 120 || profile.height > 230) {
     throw httpError(400, 'Preencha idade, peso (kg) e altura (cm) para a IA analisar.');
   }
-  const notes = strMulti(body && body.notes, 800);
+  const notes = strMulti(body && body.notes, 1800);
   const c = body && body.current && typeof body.current === 'object' ? body.current : null;
   const current = c && num(c.kcal, 0, 8000, 0) >= 800
     ? { kcal: num(c.kcal, 0, 8000, 0), protein: num(c.protein, 0, 600, 0), carbs: num(c.carbs, 0, 1000, 0), fat: num(c.fat, 0, 400, 0), fiber: num(c.fiber, 0, 200, 0) } : null;
@@ -425,7 +426,10 @@ async function adviseGoals(body) {
     fiber: num(out.fiber_g, 0, 200, 0),
   };
   if (!goals.kcal || !goals.protein) throw httpError(502, 'A IA não devolveu metas válidas. Tente novamente.');
-  return { goals, profile, summary: str(out.summary, 600), comment: current ? str(out.comment_on_current, 400) : '' };
+  const bmr = Math.round(10 * profile.weight + 6.25 * profile.height - 5 * profile.age + (profile.sex === 'f' ? -161 : 5));
+  let maintenance = num(out.maintenance_kcal, 0, 8000, 0);
+  if (maintenance < bmr * 0.95 || maintenance > bmr * 2.4) maintenance = Math.round(bmr * Number(profile.activity)); // valor fora do plausível: usa o fator escolhido
+  return { goals, profile, bmr, maintenance, adjustment: goals.kcal - maintenance, summary: str(out.summary, 600), comment: current ? str(out.comment_on_current, 400) : '' };
 }
 
 /* ---------- treino, base de exercícios e fotos ---------- */
